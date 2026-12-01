@@ -1,7 +1,9 @@
 import os
+import re
 import smtplib
 import requests
 import html
+
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from email.mime.multipart import MIMEMultipart
@@ -11,7 +13,12 @@ from email.mime.text import MIMEText
 QUERY = "straits of hormuz situation now"
 
 
+# ============================================================
+# GOOGLE / SERPAPI
+# ============================================================
+
 def get_ai_overview():
+
     params = {
         "engine": "google",
         "q": QUERY,
@@ -28,241 +35,369 @@ def get_ai_overview():
     )
 
     response.raise_for_status()
+
     data = response.json()
 
     if "ai_overview" not in data:
-        print("Available Google result keys:")
-        print(list(data.keys()))
-
         raise RuntimeError(
-            "Google did not return an AI Overview for this search."
+            "Google did not return an AI Overview "
+            "for this search."
         )
 
-    ai = data["ai_overview"]
-
-    # ---------------------------------------------------------
-    # TEMPORARY DIAGNOSTIC OUTPUT
-    #
-    # This tells us exactly how SerpApi structures the
-    # AI Overview returned by Google for this query.
-    # ---------------------------------------------------------
-
-    print("\n")
-    print("=============================================")
-    print("=== AI OVERVIEW STRUCTURE ===")
-    print("=============================================")
-
-    print("\nTop-level keys:")
-    print(list(ai.keys()))
-
-    for key, value in ai.items():
-
-        print("\n---------------------------------------------")
-        print(f"KEY: {key}")
-        print(f"TYPE: {type(value).__name__}")
-
-        if isinstance(value, list):
-
-            print(f"ITEM COUNT: {len(value)}")
-
-            for index, item in enumerate(value[:5]):
-                print(f"\nITEM {index}:")
-                print(repr(item)[:5000])
-
-        elif isinstance(value, dict):
-
-            print("SUBKEYS:")
-            print(list(value.keys()))
-
-            print("\nVALUE:")
-            print(repr(value)[:5000])
-
-        else:
-
-            print("VALUE:")
-            print(repr(value)[:5000])
-
-    print("\n=============================================")
-    print("=== END STRUCTURE ===")
-    print("=============================================")
-    print("\n")
-
-    return ai
+    return data["ai_overview"]
 
 
-def render_item(item):
+# ============================================================
+# TEXT FORMATTING
+# ============================================================
 
-    if isinstance(item, str):
-        return f"<p>{html.escape(item)}</p>"
+def format_google_text(text):
 
-    if not isinstance(item, dict):
+    if not text:
         return ""
 
-    item_type = item.get("type", "")
-    text = html.escape(str(item.get("text", "")))
+    # Protect everything from HTML injection first
+    text = html.escape(str(text))
 
-    # Headings
-    if item_type in (
-        "heading",
-        "title",
-        "subheading"
-    ):
-        return f"<h2>{text}</h2>"
+    # Convert Google's highlight markers into bold HTML
+    text = text.replace(
+        "[Highlight start]",
+        "<strong>"
+    )
 
-    # Normal paragraph
-    if item_type == "paragraph":
-        return f"<p>{text}</p>"
+    text = text.replace(
+        "[Highlight end]",
+        "</strong>"
+    )
 
-    # Lists
-    if item_type in (
-        "list",
-        "unordered_list",
-        "ordered_list"
-    ):
+    # Remove any unmatched highlight markers
+    text = text.replace(
+        "[Highlight]",
+        ""
+    )
 
-        items = item.get("items", [])
-        rendered = []
+    return text
 
-        for entry in items:
 
-            if isinstance(entry, dict):
-                value = entry.get("text", "")
-            else:
-                value = str(entry)
+# ============================================================
+# INLINE LINKS
+# ============================================================
 
-            rendered.append(
-                f"<li>{html.escape(str(value))}</li>"
-            )
+def append_snippet_links(text_html, snippet_links):
+
+    if not snippet_links:
+        return text_html
+
+    links = []
+
+    for item in snippet_links:
+
+        if not isinstance(item, dict):
+            continue
+
+        label = item.get("text", "")
+        link = item.get("link", "")
+
+        if not label or not link:
+            continue
+
+        safe_label = html.escape(str(label))
+
+        safe_link = html.escape(
+            str(link),
+            quote=True
+        )
+
+        links.append(
+            f'<a href="{safe_link}" '
+            f'style="color:#1a73e8;'
+            f'text-decoration:none;">'
+            f'{safe_label}</a>'
+        )
+
+    if links:
 
         return (
-            "<ul>"
-            + "".join(rendered)
-            + "</ul>"
+            text_html
+            + "<br><span style=\"color:#5f6368;\">"
+            + " · ".join(links)
+            + "</span>"
         )
 
-    # Generic text fallback
-    if text:
-        return f"<p>{text}</p>"
-
-    return ""
+    return text_html
 
 
-def build_email(ai):
+# ============================================================
+# AI OVERVIEW BLOCK RENDERING
+# ============================================================
 
-    sections = []
+def render_text_blocks(ai):
 
-    # ---------------------------------------------------------
-    # CURRENT PARSER
-    #
-    # We will modify this after inspecting the actual
-    # SerpApi response structure in GitHub Actions.
-    # ---------------------------------------------------------
-
-    for key in (
+    blocks = ai.get(
         "text_blocks",
-        "contents",
-        "blocks"
-    ):
+        []
+    )
 
-        blocks = ai.get(key)
+    output = []
 
-        if blocks:
+    for block in blocks:
 
-            print(f"Rendering AI Overview from field: {key}")
+        if not isinstance(block, dict):
+            continue
 
-            for block in blocks:
-                sections.append(
-                    render_item(block)
+        block_type = block.get(
+            "type",
+            ""
+        )
+
+        # ----------------------------------------------------
+        # PARAGRAPH
+        # ----------------------------------------------------
+
+        if block_type == "paragraph":
+
+            snippet = block.get(
+                "snippet",
+                ""
+            )
+
+            if snippet:
+
+                output.append(
+                    '<p style="'
+                    'margin:0 0 18px 0;'
+                    'line-height:1.6;">'
+                    f'{format_google_text(snippet)}'
+                    '</p>'
                 )
 
-            break
+        # ----------------------------------------------------
+        # HEADING
+        # ----------------------------------------------------
 
-    # Simple text fallback
-    if not sections:
+        elif block_type == "heading":
 
-        snippet = (
-            ai.get("text")
-            or ai.get("snippet")
-        )
-
-        if snippet:
-
-            print(
-                "Rendering AI Overview using "
-                "text/snippet fallback."
+            snippet = block.get(
+                "snippet",
+                ""
             )
 
-            sections.append(
-                f"<p>{html.escape(str(snippet))}</p>"
+            if snippet:
+
+                output.append(
+                    '<h2 style="'
+                    'font-size:20px;'
+                    'font-weight:600;'
+                    'margin:28px 0 14px 0;'
+                    'color:#202124;">'
+                    f'{format_google_text(snippet)}'
+                    '</h2>'
+                )
+
+        # ----------------------------------------------------
+        # LIST
+        # ----------------------------------------------------
+
+        elif block_type == "list":
+
+            list_items = block.get(
+                "list",
+                []
             )
+
+            rendered_items = []
+
+            for item in list_items:
+
+                if not isinstance(item, dict):
+                    continue
+
+                snippet = item.get(
+                    "snippet",
+                    ""
+                )
+
+                if not snippet:
+                    continue
+
+                text_html = format_google_text(
+                    snippet
+                )
+
+                text_html = append_snippet_links(
+                    text_html,
+                    item.get(
+                        "snippet_links",
+                        []
+                    )
+                )
+
+                rendered_items.append(
+                    '<li style="'
+                    'margin-bottom:12px;'
+                    'padding-left:3px;">'
+                    f'{text_html}'
+                    '</li>'
+                )
+
+            if rendered_items:
+
+                output.append(
+                    '<ul style="'
+                    'margin:0 0 20px 20px;'
+                    'padding-left:15px;'
+                    'line-height:1.6;">'
+                    + "".join(rendered_items)
+                    + '</ul>'
+                )
+
+        # ----------------------------------------------------
+        # FALLBACK
+        # ----------------------------------------------------
 
         else:
 
-            print(
-                "WARNING: AI Overview narrative body "
-                "was not found by the current parser."
+            snippet = block.get(
+                "snippet",
+                ""
             )
 
-    # ---------------------------------------------------------
-    # SOURCES / REFERENCES
-    # ---------------------------------------------------------
+            if snippet:
+
+                output.append(
+                    '<p style="'
+                    'margin:0 0 18px 0;'
+                    'line-height:1.6;">'
+                    f'{format_google_text(snippet)}'
+                    '</p>'
+                )
+
+    return "".join(output)
+
+
+# ============================================================
+# SOURCES
+# ============================================================
+
+def render_sources(ai):
 
     references = ai.get(
         "references",
         []
     )
 
-    if references:
+    if not references:
+        return ""
 
-        refs = []
+    items = []
 
-        for ref in references:
+    for ref in references:
 
-            title = html.escape(
-                str(
-                    ref.get(
-                        "title",
-                        "Source"
-                    )
-                )
-            )
+        if not isinstance(ref, dict):
+            continue
 
-            link = ref.get(
-                "link",
-                ""
-            )
-
-            if link:
-
-                safe_link = html.escape(
-                    link,
-                    quote=True
-                )
-
-                refs.append(
-                    f'<li>'
-                    f'<a href="{safe_link}">'
-                    f'{title}'
-                    f'</a>'
-                    f'</li>'
-                )
-
-            else:
-
-                refs.append(
-                    f"<li>{title}</li>"
-                )
-
-        sections.append(
-            "<h2>Sources</h2>"
-            "<ul>"
-            + "".join(refs)
-            + "</ul>"
+        title = ref.get(
+            "title",
+            "Source"
         )
 
-    # ---------------------------------------------------------
-    # TIMESTAMP
-    # ---------------------------------------------------------
+        link = ref.get(
+            "link",
+            ""
+        )
+
+        source = ref.get(
+            "source",
+            ""
+        )
+
+        safe_title = html.escape(
+            str(title)
+        )
+
+        safe_source = html.escape(
+            str(source)
+        )
+
+        if link:
+
+            safe_link = html.escape(
+                str(link),
+                quote=True
+            )
+
+            title_html = (
+                f'<a href="{safe_link}" '
+                f'style="'
+                f'color:#1a73e8;'
+                f'text-decoration:none;">'
+                f'{safe_title}'
+                f'</a>'
+            )
+
+        else:
+
+            title_html = safe_title
+
+        source_html = ""
+
+        if safe_source:
+
+            source_html = (
+                '<div style="'
+                'font-size:12px;'
+                'color:#70757a;'
+                'margin-top:2px;">'
+                f'{safe_source}'
+                '</div>'
+            )
+
+        items.append(
+            '<li style="'
+            'margin-bottom:10px;">'
+            f'{title_html}'
+            f'{source_html}'
+            '</li>'
+        )
+
+    if not items:
+        return ""
+
+    return (
+        '<h2 style="'
+        'font-size:20px;'
+        'font-weight:600;'
+        'margin:30px 0 14px 0;'
+        'color:#202124;">'
+        'Sources'
+        '</h2>'
+
+        '<ul style="'
+        'margin:0 0 20px 20px;'
+        'padding-left:15px;">'
+
+        + "".join(items)
+
+        + '</ul>'
+    )
+
+
+# ============================================================
+# BUILD EMAIL
+# ============================================================
+
+def build_email(ai):
+
+    narrative = render_text_blocks(ai)
+
+    if not narrative:
+
+        raise RuntimeError(
+            "AI Overview was returned, but "
+            "no text blocks could be extracted."
+        )
+
+    sources = render_sources(ai)
 
     now = datetime.now(
         ZoneInfo("Asia/Singapore")
@@ -271,10 +406,6 @@ def build_email(ai):
     captured = now.strftime(
         "%d %b %Y, %I:%M %p SGT"
     )
-
-    # ---------------------------------------------------------
-    # FINAL HTML EMAIL
-    # ---------------------------------------------------------
 
     return f"""
     <div style="
@@ -289,15 +420,22 @@ def build_email(ai):
     ">
 
         <div style="
+            font-size:22px;
+            font-weight:600;
+            margin-bottom:4px;
+            color:#202124;
+        ">
+            Google AI Overview
+        </div>
+
+        <div style="
             color:#5f6368;
             font-size:13px;
-            margin-bottom:24px;
+            margin-bottom:26px;
         ">
 
-            Google AI Overview<br>
-
             Search:
-            <b>{html.escape(QUERY)}</b>
+            <strong>{html.escape(QUERY)}</strong>
             <br>
 
             Captured:
@@ -305,18 +443,20 @@ def build_email(ai):
 
         </div>
 
-        {''.join(sections)}
+        {narrative}
+
+        {sources}
 
         <hr style="
             border:0;
-            border-top:
-            1px solid #dadce0;
-            margin-top:30px;
+            border-top:1px solid #dadce0;
+            margin-top:32px;
         ">
 
         <p style="
             color:#70757a;
             font-size:12px;
+            margin-top:12px;
         ">
 
             Automatically retrieved from
@@ -328,6 +468,10 @@ def build_email(ai):
     </div>
     """
 
+
+# ============================================================
+# SEND THROUGH GMAIL
+# ============================================================
 
 def send_email(body):
 
@@ -361,6 +505,7 @@ def send_email(body):
     )
 
     message["From"] = gmail_address
+
     message["To"] = report_email
 
     message.attach(
@@ -389,6 +534,10 @@ def send_email(body):
         )
 
 
+# ============================================================
+# MAIN
+# ============================================================
+
 def main():
 
     print(
@@ -397,20 +546,40 @@ def main():
 
     ai = get_ai_overview()
 
+    blocks = ai.get(
+        "text_blocks",
+        []
+    )
+
+    references = ai.get(
+        "references",
+        []
+    )
+
     print(
-        "\nFormatting AI Overview..."
+        f"Found {len(blocks)} "
+        "AI Overview text blocks."
+    )
+
+    print(
+        f"Found {len(references)} "
+        "references."
+    )
+
+    print(
+        "Formatting AI Overview..."
     )
 
     body = build_email(ai)
 
     print(
-        "\nSending report..."
+        "Sending report..."
     )
 
     send_email(body)
 
     print(
-        "\nReport sent successfully."
+        "Report sent successfully."
     )
 
 

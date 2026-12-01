@@ -36,7 +36,7 @@ RETRY_WAIT_SECONDS = 10
 
 REQUEST_TIMEOUT_SECONDS = 90
 
-GEMINI_MODEL = "gemini-3.0-flash"
+GEMINI_MODEL = "gemini-3.8-flash"
 
 
 # ============================================================

@@ -18,21 +18,23 @@ QUERY = "straits of hormuz situation now"
 
 SERPAPI_SEARCH_URL = "https://serpapi.com/search.json"
 
-MAX_AI_OVERVIEW_ATTEMPTS = 5
+# Each cycle performs a fresh Google search and, where needed,
+# immediately uses the new AI Overview page token.
+MAX_FRESH_SEARCH_CYCLES = 5
 
-RETRY_WAIT_SECONDS = 60
+# Wait only after an entire fresh-token cycle fails.
+RETRY_WAIT_SECONDS = 10
 
 REQUEST_TIMEOUT_SECONDS = 90
 
 
 # ============================================================
-# SERPAPI REQUEST HELPERS
+# HTTP HELPERS
 # ============================================================
 
 def request_json(url, params=None):
     """
     Send a GET request and return the decoded JSON response.
-    Raises an exception for HTTP failures or invalid JSON.
     """
 
     response = requests.get(
@@ -43,13 +45,19 @@ def request_json(url, params=None):
 
     response.raise_for_status()
 
-    return response.json()
+    try:
+        return response.json()
+
+    except ValueError as error:
+        raise RuntimeError(
+            "SerpApi returned a response that was not valid JSON."
+        ) from error
 
 
 def has_text_blocks(ai_overview):
     """
     Return True only when the AI Overview contains at least one
-    usable text block.
+    extractable text block.
     """
 
     if not isinstance(ai_overview, dict):
@@ -63,42 +71,189 @@ def has_text_blocks(ai_overview):
     )
 
 
-def follow_ai_overview_link(serpapi_link, api_key, attempt_number):
+def get_ai_overview_state(result):
     """
-    Follow SerpApi's dedicated Google AI Overview endpoint.
+    Return SerpApi's AI Overview state where available.
     """
 
-    if not serpapi_link:
-        return None
+    if not isinstance(result, dict):
+        return "Unknown"
+
+    search_information = result.get(
+        "search_information",
+        {}
+    )
+
+    if not isinstance(search_information, dict):
+        return "Unknown"
+
+    return search_information.get(
+        "ai_overview_state",
+        "Unknown"
+    )
+
+
+# ============================================================
+# FRESH GOOGLE SEARCH
+# ============================================================
+
+def run_fresh_google_search(api_key, cycle_number):
+    """
+    Run a completely fresh Google search.
+
+    no_cache=true prevents SerpApi from returning an old result
+    containing an expired Google AI Overview page token.
+    """
 
     print(
-        f"AI Overview follow-up attempt "
-        f"{attempt_number}/{MAX_AI_OVERVIEW_ATTEMPTS}..."
+        f"Fresh Google search cycle "
+        f"{cycle_number}/{MAX_FRESH_SEARCH_CYCLES}..."
     )
 
-    follow_up_data = request_json(
-        serpapi_link,
-        params={
-            "api_key": api_key
-        }
+    params = {
+        "engine": "google",
+        "q": QUERY,
+        "location": "Singapore",
+        "google_domain": "google.com",
+        "hl": "en",
+        "gl": "sg",
+        "device": "desktop",
+        "no_cache": "true",
+        "api_key": api_key
+    }
+
+    result = request_json(
+        SERPAPI_SEARCH_URL,
+        params=params
     )
 
-    # The dedicated endpoint may return text_blocks at the
-    # top level.
-    if has_text_blocks(follow_up_data):
-        return follow_up_data
+    search_metadata = result.get(
+        "search_metadata",
+        {}
+    )
 
-    # It may instead return another ai_overview object.
-    nested_ai_overview = follow_up_data.get("ai_overview")
+    if isinstance(search_metadata, dict):
 
-    if has_text_blocks(nested_ai_overview):
-        return nested_ai_overview
+        search_id = search_metadata.get(
+            "id",
+            "Unavailable"
+        )
 
-    # Preserve a refreshed SerpApi link if one is provided.
-    if isinstance(nested_ai_overview, dict):
-        return nested_ai_overview
+        status = search_metadata.get(
+            "status",
+            "Unknown"
+        )
 
-    return follow_up_data
+        print(
+            f"Fresh Google search ID: {search_id}"
+        )
+
+        print(
+            f"Fresh Google search status: {status}"
+        )
+
+    return result
+
+
+# ============================================================
+# DEDICATED AI OVERVIEW REQUEST
+# ============================================================
+
+def request_ai_overview_immediately(
+    api_key,
+    ai_overview,
+    cycle_number
+):
+    """
+    Immediately use the fresh page token returned by the normal
+    Google search.
+
+    The token must not be stored, delayed or reused in another
+    fresh-search cycle.
+    """
+
+    serpapi_link = ai_overview.get("serpapi_link")
+
+    page_token = ai_overview.get("page_token")
+
+    print(
+        f"Cycle {cycle_number}: immediately requesting "
+        "the dedicated Google AI Overview endpoint..."
+    )
+
+    # Prefer the exact follow-up URL supplied by SerpApi.
+    if serpapi_link:
+
+        result = request_json(
+            serpapi_link,
+            params={
+                "api_key": api_key
+            }
+        )
+
+    elif page_token:
+
+        result = request_json(
+            SERPAPI_SEARCH_URL,
+            params={
+                "engine": "google_ai_overview",
+                "page_token": page_token,
+                "api_key": api_key
+            }
+        )
+
+    else:
+
+        print(
+            f"Cycle {cycle_number}: no serpapi_link or "
+            "page_token was returned."
+        )
+
+        return None
+
+    search_metadata = result.get(
+        "search_metadata",
+        {}
+    )
+
+    if isinstance(search_metadata, dict):
+
+        follow_up_id = search_metadata.get(
+            "id",
+            "Unavailable"
+        )
+
+        follow_up_status = search_metadata.get(
+            "status",
+            "Unknown"
+        )
+
+        print(
+            f"AI Overview follow-up search ID: "
+            f"{follow_up_id}"
+        )
+
+        print(
+            f"AI Overview follow-up status: "
+            f"{follow_up_status}"
+        )
+
+    state = get_ai_overview_state(result)
+
+    print(
+        f"AI Overview state: {state}"
+    )
+
+    error_message = result.get("error")
+
+    if error_message:
+
+        print(
+            f"SerpApi AI Overview message: "
+            f"{error_message}"
+        )
+
+    return result
 
 
 # ============================================================
@@ -107,169 +262,191 @@ def follow_ai_overview_link(serpapi_link, api_key, attempt_number):
 
 def get_ai_overview():
     """
-    Retrieve the Google AI Overview.
+    Obtain a completed Google AI Overview using fresh-token
+    retry cycles.
 
-    Flow:
-    1. Perform a normal Google Search API request.
-    2. Return immediately if text_blocks are present.
-    3. If SerpApi supplies serpapi_link/page_token, follow the
-       dedicated Google AI Overview endpoint.
-    4. Retry up to five times, with 60 seconds between attempts.
-    5. Return only after actual text_blocks are available.
+    Every retry cycle:
+    1. Performs a new no-cache Google search.
+    2. Uses directly returned text_blocks where available.
+    3. Otherwise immediately follows the new serpapi_link or
+       page_token.
+    4. Completely discards the token if unsuccessful.
+    5. Waits 10 seconds before starting another fresh search.
     """
 
     api_key = os.environ["SERPAPI_KEY"]
 
-    search_params = {
-        "engine": "google",
-        "q": QUERY,
-        "location": "Singapore",
-        "google_domain": "google.com",
-        "hl": "en",
-        "gl": "sg",
-        "device": "desktop",
-        "api_key": api_key
-    }
-
-    print("Running initial Google search through SerpApi...")
-
-    search_data = request_json(
-        SERPAPI_SEARCH_URL,
-        params=search_params
-    )
-
-    ai_overview = search_data.get("ai_overview")
-
-    if not isinstance(ai_overview, dict):
-        raise RuntimeError(
-            "Google Search did not return an ai_overview object."
-        )
-
-    initial_blocks = ai_overview.get("text_blocks", [])
-    initial_references = ai_overview.get("references", [])
-
-    print(
-        f"Initial response contains "
-        f"{len(initial_blocks)} text blocks and "
-        f"{len(initial_references)} references."
-    )
-
-    # Case A:
-    # Google Search returned the complete AI Overview directly.
-    if has_text_blocks(ai_overview):
-        print(
-            "Complete AI Overview was returned "
-            "in the initial Google search."
-        )
-
-        return ai_overview
-
-    # Case B:
-    # Google Search returned only a page token and dedicated
-    # SerpApi link.
-    serpapi_link = ai_overview.get("serpapi_link")
-
-    if not serpapi_link:
-        page_token = ai_overview.get("page_token")
-
-        if page_token:
-            serpapi_link = SERPAPI_SEARCH_URL
-
-    current_ai_overview = ai_overview
-
-    for attempt in range(
+    for cycle in range(
         1,
-        MAX_AI_OVERVIEW_ATTEMPTS + 1
+        MAX_FRESH_SEARCH_CYCLES + 1
     ):
-        current_link = current_ai_overview.get(
-            "serpapi_link",
-            serpapi_link
+
+        search_result = run_fresh_google_search(
+            api_key,
+            cycle
         )
 
-        page_token = current_ai_overview.get("page_token")
+        ai_overview = search_result.get(
+            "ai_overview"
+        )
 
-        if current_link and "engine=google_ai_overview" in current_link:
+        # ----------------------------------------------------
+        # CASE 1:
+        # The normal Google search returned the completed
+        # AI Overview directly.
+        # ----------------------------------------------------
 
-            result = follow_ai_overview_link(
-                current_link,
-                api_key,
-                attempt
+        if has_text_blocks(ai_overview):
+
+            text_blocks = ai_overview.get(
+                "text_blocks",
+                []
             )
 
-        elif page_token:
+            references = ai_overview.get(
+                "references",
+                []
+            )
 
             print(
-                f"AI Overview page-token attempt "
-                f"{attempt}/{MAX_AI_OVERVIEW_ATTEMPTS}..."
+                f"Cycle {cycle}: complete AI Overview "
+                "returned directly."
             )
 
-            result = request_json(
-                SERPAPI_SEARCH_URL,
-                params={
-                    "engine": "google_ai_overview",
-                    "page_token": page_token,
-                    "api_key": api_key
-                }
+            print(
+                f"Retrieved {len(text_blocks)} text blocks "
+                f"and {len(references)} references."
             )
+
+            return ai_overview
+
+        # ----------------------------------------------------
+        # CASE 2:
+        # The normal Google search returned a fresh page token
+        # or dedicated SerpApi link.
+        # ----------------------------------------------------
+
+        if isinstance(ai_overview, dict):
+
+            has_follow_up = bool(
+                ai_overview.get("serpapi_link")
+                or ai_overview.get("page_token")
+            )
+
+            if has_follow_up:
+
+                follow_up_result = (
+                    request_ai_overview_immediately(
+                        api_key,
+                        ai_overview,
+                        cycle
+                    )
+                )
+
+                # The dedicated endpoint commonly returns
+                # text_blocks at the top level.
+                if has_text_blocks(follow_up_result):
+
+                    text_blocks = follow_up_result.get(
+                        "text_blocks",
+                        []
+                    )
+
+                    references = follow_up_result.get(
+                        "references",
+                        []
+                    )
+
+                    print(
+                        f"Cycle {cycle}: completed AI Overview "
+                        "retrieved using the fresh token."
+                    )
+
+                    print(
+                        f"Retrieved {len(text_blocks)} "
+                        f"text blocks and "
+                        f"{len(references)} references."
+                    )
+
+                    return follow_up_result
+
+                # Handle a possible nested ai_overview object.
+                if isinstance(follow_up_result, dict):
+
+                    nested_ai_overview = (
+                        follow_up_result.get(
+                            "ai_overview"
+                        )
+                    )
+
+                    if has_text_blocks(
+                        nested_ai_overview
+                    ):
+
+                        text_blocks = (
+                            nested_ai_overview.get(
+                                "text_blocks",
+                                []
+                            )
+                        )
+
+                        references = (
+                            nested_ai_overview.get(
+                                "references",
+                                []
+                            )
+                        )
+
+                        print(
+                            f"Cycle {cycle}: completed nested "
+                            "AI Overview retrieved using the "
+                            "fresh token."
+                        )
+
+                        print(
+                            f"Retrieved {len(text_blocks)} "
+                            f"text blocks and "
+                            f"{len(references)} references."
+                        )
+
+                        return nested_ai_overview
+
+                print(
+                    f"Cycle {cycle}: the fresh token did not "
+                    "return extractable AI Overview text."
+                )
 
         else:
 
-            raise RuntimeError(
-                "SerpApi returned an incomplete AI Overview "
-                "without text_blocks, serpapi_link or page_token."
-            )
-
-        if has_text_blocks(result):
-
-            blocks = result.get("text_blocks", [])
-            references = result.get("references", [])
-
             print(
-                f"AI Overview is ready: "
-                f"{len(blocks)} text blocks and "
-                f"{len(references)} references."
+                f"Cycle {cycle}: the fresh Google search did "
+                "not return an ai_overview object."
             )
 
-            return result
-
-        nested_result = result.get("ai_overview")
-
-        if has_text_blocks(nested_result):
-
-            blocks = nested_result.get("text_blocks", [])
-            references = nested_result.get("references", [])
-
-            print(
-                f"AI Overview is ready: "
-                f"{len(blocks)} text blocks and "
-                f"{len(references)} references."
-            )
-
-            return nested_result
-
-        if isinstance(nested_result, dict):
-            current_ai_overview = nested_result
-
-        elif isinstance(result, dict):
-            current_ai_overview = result
+        # ----------------------------------------------------
+        # DISCARD THE TOKEN
+        # ----------------------------------------------------
 
         print(
-            f"AI Overview text is not ready after "
-            f"attempt {attempt}."
+            f"Cycle {cycle}: discarding the current token."
         )
 
-        if attempt < MAX_AI_OVERVIEW_ATTEMPTS:
+        # ----------------------------------------------------
+        # WAIT BEFORE A COMPLETELY NEW GOOGLE SEARCH
+        # ----------------------------------------------------
+
+        if cycle < MAX_FRESH_SEARCH_CYCLES:
 
             print(
-                f"Waiting {RETRY_WAIT_SECONDS} seconds "
-                "before retrying..."
+                f"Waiting {RETRY_WAIT_SECONDS} seconds before "
+                "performing a new no-cache Google search..."
             )
 
             time.sleep(RETRY_WAIT_SECONDS)
 
     raise RuntimeError(
         "Google AI Overview did not return extractable text "
-        f"after {MAX_AI_OVERVIEW_ATTEMPTS} attempts."
+        f"after {MAX_FRESH_SEARCH_CYCLES} fresh-search cycles."
     )
 
 
@@ -307,12 +484,15 @@ def format_google_text(text):
 
 
 # ============================================================
-# INLINE LINKS
+# SNIPPET LINKS
 # ============================================================
 
-def append_snippet_links(text_html, snippet_links):
+def append_snippet_links(
+    text_html,
+    snippet_links
+):
     """
-    Add any links supplied with a paragraph or list item.
+    Append hyperlinks supplied with a paragraph or list entry.
     """
 
     if not snippet_links:
@@ -336,7 +516,9 @@ def append_snippet_links(text_html, snippet_links):
         if not link:
             continue
 
-        safe_label = html.escape(str(label))
+        safe_label = html.escape(
+            str(label)
+        )
 
         safe_link = html.escape(
             str(link),
@@ -368,21 +550,31 @@ def append_snippet_links(text_html, snippet_links):
 
 def render_text_blocks(ai_overview):
     """
-    Convert SerpApi text_blocks into email-friendly HTML.
+    Convert Google AI Overview text_blocks into email-ready
+    HTML while preserving the useful formatting.
     """
 
-    blocks = ai_overview.get("text_blocks", [])
+    text_blocks = ai_overview.get(
+        "text_blocks",
+        []
+    )
 
     output = []
 
-    for block in blocks:
+    for block in text_blocks:
 
         if not isinstance(block, dict):
             continue
 
-        block_type = block.get("type", "")
+        block_type = block.get(
+            "type",
+            ""
+        )
 
-        snippet = block.get("snippet", "")
+        snippet = block.get(
+            "snippet",
+            ""
+        )
 
         # ----------------------------------------------------
         # PARAGRAPH
@@ -393,11 +585,16 @@ def render_text_blocks(ai_overview):
             if not snippet:
                 continue
 
-            paragraph_html = format_google_text(snippet)
+            paragraph_html = format_google_text(
+                snippet
+            )
 
             paragraph_html = append_snippet_links(
                 paragraph_html,
-                block.get("snippet_links", [])
+                block.get(
+                    "snippet_links",
+                    []
+                )
             )
 
             output.append(
@@ -433,7 +630,10 @@ def render_text_blocks(ai_overview):
 
         elif block_type == "list":
 
-            list_items = block.get("list", [])
+            list_items = block.get(
+                "list",
+                []
+            )
 
             rendered_items = []
 
@@ -442,7 +642,10 @@ def render_text_blocks(ai_overview):
                 if not isinstance(item, dict):
                     continue
 
-                item_snippet = item.get("snippet", "")
+                item_snippet = item.get(
+                    "snippet",
+                    ""
+                )
 
                 if not item_snippet:
                     continue
@@ -453,7 +656,10 @@ def render_text_blocks(ai_overview):
 
                 item_html = append_snippet_links(
                     item_html,
-                    item.get("snippet_links", [])
+                    item.get(
+                        "snippet_links",
+                        []
+                    )
                 )
 
                 rendered_items.append(
@@ -487,7 +693,10 @@ def render_text_blocks(ai_overview):
 
             fallback_html = append_snippet_links(
                 fallback_html,
-                block.get("snippet_links", [])
+                block.get(
+                    "snippet_links",
+                    []
+                )
             )
 
             output.append(
@@ -507,10 +716,13 @@ def render_text_blocks(ai_overview):
 
 def render_sources(ai_overview):
     """
-    Render Google AI Overview references as clickable links.
+    Render AI Overview references as clickable source links.
     """
 
-    references = ai_overview.get("references", [])
+    references = ai_overview.get(
+        "references",
+        []
+    )
 
     if not references:
         return ""
@@ -528,13 +740,23 @@ def render_sources(ai_overview):
             or "Source"
         )
 
-        source = reference.get("source", "")
+        source = reference.get(
+            "source",
+            ""
+        )
 
-        link = reference.get("link", "")
+        link = reference.get(
+            "link",
+            ""
+        )
 
-        safe_title = html.escape(str(title))
+        safe_title = html.escape(
+            str(title)
+        )
 
-        safe_source = html.escape(str(source))
+        safe_source = html.escape(
+            str(source)
+        )
 
         if link:
 
@@ -558,8 +780,10 @@ def render_sources(ai_overview):
 
         if (
             safe_source
-            and safe_source.lower() != safe_title.lower()
+            and safe_source.lower()
+            != safe_title.lower()
         ):
+
             source_html = (
                 '<div style="'
                 'font-size:12px;'
@@ -601,18 +825,23 @@ def render_sources(ai_overview):
 
 def build_email(ai_overview):
     """
-    Build the final formatted HTML email.
+    Build the final Outlook-compatible HTML email.
     """
 
-    narrative = render_text_blocks(ai_overview)
+    narrative = render_text_blocks(
+        ai_overview
+    )
 
     if not narrative:
+
         raise RuntimeError(
             "Google AI Overview was retrieved, but no usable "
             "text could be rendered."
         )
 
-    sources = render_sources(ai_overview)
+    sources = render_sources(
+        ai_overview
+    )
 
     now = datetime.now(
         ZoneInfo("Asia/Singapore")
@@ -676,32 +905,41 @@ def build_email(ai_overview):
 
 
 # ============================================================
-# SEND THROUGH GMAIL
+# GMAIL DELIVERY
 # ============================================================
 
 def send_email(body):
     """
-    Send the HTML report through Gmail SMTP.
+    Send the formatted report through Gmail SMTP.
     """
 
-    gmail_address = os.environ["GMAIL_ADDRESS"]
+    gmail_address = os.environ[
+        "GMAIL_ADDRESS"
+    ]
 
     gmail_password = os.environ[
         "GMAIL_APP_PASSWORD"
     ]
 
-    report_email = os.environ["REPORT_EMAIL"]
+    report_email = os.environ[
+        "REPORT_EMAIL"
+    ]
 
     now = datetime.now(
         ZoneInfo("Asia/Singapore")
     )
 
-    date_text = now.strftime("%d %b %Y")
+    date_text = now.strftime(
+        "%d %b %Y"
+    )
 
-    message = MIMEMultipart("alternative")
+    message = MIMEMultipart(
+        "alternative"
+    )
 
     message["Subject"] = (
-        f"Strait of Hormuz Situation | {date_text}"
+        f"Strait of Hormuz Situation | "
+        f"{date_text}"
     )
 
     message["From"] = gmail_address
@@ -743,7 +981,10 @@ def main():
     Retrieve, format and send the daily report.
     """
 
-    print("Retrieving Google AI Overview...")
+    print(
+        "Retrieving Google AI Overview "
+        "using fresh-token retries..."
+    )
 
     ai_overview = get_ai_overview()
 
@@ -758,23 +999,34 @@ def main():
     )
 
     print(
-        f"Found {len(text_blocks)} "
-        "AI Overview text blocks."
+        f"Final AI Overview contains "
+        f"{len(text_blocks)} text blocks."
     )
 
     print(
-        f"Found {len(references)} references."
+        f"Final AI Overview contains "
+        f"{len(references)} references."
     )
 
-    print("Formatting AI Overview...")
+    print(
+        "Formatting AI Overview..."
+    )
 
-    body = build_email(ai_overview)
+    body = build_email(
+        ai_overview
+    )
 
-    print("Sending report...")
+    print(
+        "Sending report..."
+    )
 
-    send_email(body)
+    send_email(
+        body
+    )
 
-    print("Report sent successfully.")
+    print(
+        "Report sent successfully."
+    )
 
 
 if __name__ == "__main__":

@@ -4,10 +4,10 @@ on:
   # Keep manual execution available
   workflow_dispatch:
 
-  # TEMPORARY TEST
-  # 03:50 UTC = 11:50 AM Singapore time
+  # TEMPORARY SCHEDULE TEST
+  # 06:30 UTC = 2:30 PM Singapore time
   schedule:
-    - cron: '50 3 * * *'
+    - cron: '30 6 * * *'
 
 jobs:
   run-report:

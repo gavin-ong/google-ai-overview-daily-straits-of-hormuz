@@ -1,0 +1,19 @@
+name: GitHub Schedule Test
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  test-schedule:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Confirm scheduled trigger
+        run: |
+          echo "GitHub event: ${{ github.event_name }}"
+          echo "UTC:"
+          date -u
+          echo "Singapore:"
+          TZ=Asia/Singapore date

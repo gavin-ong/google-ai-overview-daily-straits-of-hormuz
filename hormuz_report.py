@@ -14,7 +14,24 @@ from email.mime.text import MIMEText
 # CONFIGURATION
 # ============================================================
 
-QUERY = "straits of hormuz situation now"
+QUERY = "
+Monitor the latest developments affecting the Strait of Hormuz. Focus on developments relevant to shipping and logistics.
+
+Review current information available to you and prepare a concise management briefing covering:
+
+Situation: Significant developments since the previous update.
+Maritime security: Incidents, threats, navigation restrictions or official maritime advisories.
+Shipping lines: Important operational or routing changes affecting carriers.
+Freight impact: Changes or expected impact on ocean freight rates, bunker costs, war-risk premiums, insurance, vessel capacity and transit times.
+Supply-chain impact: Potential impact on Middle East, Asia-Europe and Singapore-related cargo flows.
+Risk rating: GREEN / AMBER / RED with a short explanation.
+Recommended actions for PIL Logistics: List actions we should consider for customers, carriers, routing, pricing and operations.
+Changes since previous report: Clearly identify what is new, worsening, improving or unchanged.
+
+Prioritize authoritative and recent information. Clearly distinguish confirmed information from unconfirmed reporting. Include the source and timestamp for material developments.
+
+Keep the briefing concise and suitable for senior-management review.
+"
 
 SERPAPI_SEARCH_URL = "https://serpapi.com/search.json"
 

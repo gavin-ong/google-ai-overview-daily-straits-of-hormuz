@@ -14,7 +14,11 @@ from email.mime.text import MIMEText
 # CONFIGURATION
 # ============================================================
 
-QUERY = "straits of hormuz situation now"
+QUERY = (
+    "Strait of Hormuz latest developments shipping maritime security "
+    "shipping lines freight rates bunker costs war risk insurance "
+    "vessel capacity transit times supply chain Singapore"
+)
 
 SERPAPI_SEARCH_URL = "https://serpapi.com/search.json"
 

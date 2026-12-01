@@ -2,22 +2,12 @@ name: Daily Hormuz AI Overview Report
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '*/5 * * * *'
 
 jobs:
   run-report:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Show trigger information
-        run: |
-          echo "Event: ${{ github.event_name }}"
-          echo "UTC time:"
-          date -u
-          echo "Singapore time:"
-          TZ=Asia/Singapore date
-
       - name: Checkout repository
         uses: actions/checkout@v4
 

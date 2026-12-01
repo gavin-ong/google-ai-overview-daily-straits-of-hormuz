@@ -1,13 +1,13 @@
 name: Daily Hormuz AI Overview Report
 
 on:
-  # Allows manual testing anytime
+  # Keep manual execution available
   workflow_dispatch:
 
-  # TEMPORARY TEST SCHEDULE
-  # 03:05 UTC = 11:05 AM Singapore time
+  # TEMPORARY TEST
+  # 03:50 UTC = 11:50 AM Singapore time
   schedule:
-    - cron: '5 3 * * *'
+    - cron: '50 3 * * *'
 
 jobs:
   run-report:

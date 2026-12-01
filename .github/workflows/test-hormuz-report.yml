@@ -1,14 +1,13 @@
 name: Daily Hormuz AI Overview Report
 
 on:
-  # Keep manual execution available
+  # Allows manual testing anytime
   workflow_dispatch:
 
-  # GitHub Actions cron uses UTC.
-  # Singapore is UTC+8.
-  # 00:05 UTC = 08:05 Singapore time.
+  # TEMPORARY TEST SCHEDULE
+  # 03:05 UTC = 11:05 AM Singapore time
   schedule:
-    - cron: '5 0 * * *'
+    - cron: '5 3 * * *'
 
 jobs:
   run-report:
